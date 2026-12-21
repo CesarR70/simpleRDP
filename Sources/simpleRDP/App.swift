@@ -5,12 +5,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminationTimer: Timer?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard terminationTimer == nil else { return .terminateLater }
         guard let sessions else { return .terminateNow }
         sessions.disconnectAll()
         if sessions.allSessions.allSatisfy({ $0.isQuiescent() }) { return .terminateNow }
-        // Keep the main run loop alive for queued clipboard completions. Never
-        // delete a directory while a download worker can still write into it.
-        terminationTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] timer in
+        // After .terminateLater AppKit waits in modal panel mode, where a
+        // default-mode scheduled timer cannot deliver the termination reply.
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
                 guard sessions.allSessions.allSatisfy({ $0.isQuiescent() }) else { return }
                 timer.invalidate()
@@ -18,6 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 sender.reply(toApplicationShouldTerminate: true)
             }
         }
+        terminationTimer = timer
+        RunLoop.main.add(timer, forMode: .modalPanel)
         return .terminateLater
     }
 }

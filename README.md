@@ -33,9 +33,9 @@ See [release notes](RELEASE-NOTES-1.3.md) for session tabs and destination-first
   and downloaded files never overwrite the Mac clipboard. Private temporary files
   live inside the selected destination, not the application cache.
 - **Resolution control:** pick the starting resolution *before* connecting
-  (saved per favorite), and **change resolution live** mid-session from the
-  toolbar menu (very handy, this re-negotiates via a reconnect without
-  dropping the session).
+  (saved per favorite), or request a live resize from the toolbar. If the
+  server does not support live resizing, reconnect manually to use the new
+  size. The status bar shows the dimensions of the desktop image received.
 - **Favorites:** save servers with custom names, endpoint kind, share folder,
   certificate trust flag, and preferred resolution. Passwords are **never**
   persisted — you type them per connect.
@@ -99,8 +99,8 @@ Only the selected desktop is rendered; background sessions keep receiving update
   lifetime; UI updates hop to `MainActor` via an `AsyncStream`.
 - **Channels:** CLIPRDR (clipboard text/files) + RDPDR (share folder) are
   loaded from the `LoadChannels` callback — required timing for FreeRDP.
-- **Resize** requests are queued to the event-loop thread and applied via
-  `freerdp_reconnect`, keeping the resize on the only thread that drives it.
+- **Resize** requests are queued to the event-loop thread and sent over the
+  Display Control dynamic channel (`disp`) without starting a new login.
 
 ## Building from source
 

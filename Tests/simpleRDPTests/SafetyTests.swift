@@ -124,7 +124,9 @@ final class SafetyTests: XCTestCase {
         vm.host = "host:3390"
         vm.trustAllCertificates = true
         vm.sharePath = "/tmp"
-        vm.resolution = RDPResolution(width: 1920, height: 1080)
+        let selected = RDPResolution(width: 1920, height: 1080)
+        vm.changeResolution(to: selected)
+        XCTAssertEqual(vm.resolution, selected)
         let draft = try vm.favoriteDraft()
         XCTAssertEqual(draft.host, "host")
         XCTAssertEqual(draft.port, 3390)

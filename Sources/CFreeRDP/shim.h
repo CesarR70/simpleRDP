@@ -23,10 +23,12 @@
 #include <freerdp/client/cmdline.h>
 #include <freerdp/client/channels.h>
 #include <freerdp/client/cliprdr.h>
+#include <freerdp/client/disp.h>
 #include <freerdp/channels/cliprdr.h>
 #include <freerdp/addin.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/codec/color.h>
+#include <freerdp/codecs.h>
 #include <freerdp/input.h>
 #include <freerdp/event.h>
 #include <winpr/collections.h>
@@ -36,20 +38,30 @@
 // function-like FREERDP_PIXEL_FORMAT() macro, which Swift's C importer cannot
 // see. This wrapper hides the constant so Swift can call it from its
 // PostConnect callback closure.
+static inline UINT32 simplerdp_pixel_format(void) { return PIXEL_FORMAT_BGRA32; }
+
 static inline BOOL simplerdp_post_connect(freerdp* instance)
 {
-    return gdi_init(instance, PIXEL_FORMAT_BGRA32);
+    return gdi_init(instance, simplerdp_pixel_format());
 }
 
-// Mirror of the sample client's tf_desktop_resize: reallocate the GDI primary
-// surface when the server negotiates a new desktop size mid-session.
+// gdi_resize only resizes the drawing surface. The planar bitmap decoder
+// otherwise rejects rows wider (or taller) than the original desktop.
+static inline BOOL simplerdp_resize_decoder(rdpCodecs* codecs, UINT32 width, UINT32 height)
+{
+    return !codecs || freerdp_client_codecs_reset(codecs, FREERDP_CODEC_PLANAR, width, height);
+}
+
 static inline BOOL simplerdp_desktop_resize(rdpContext* context)
 {
     if (!context || !context->gdi || !context->settings)
         return FALSE;
-    return gdi_resize(context->gdi,
-                      freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopWidth),
-                      freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopHeight));
+    const UINT32 width = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopWidth);
+    const UINT32 height = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopHeight);
+    const BOOL growing = width > (UINT32)context->gdi->width || height > (UINT32)context->gdi->height;
+    if (!gdi_resize(context->gdi, width, height))
+        return FALSE;
+    return !growing || simplerdp_resize_decoder(context->codecs, width, height);
 }
 
 // GDI framebuffer accessors for the EndPaint callback. In FreeRDP 3.x the

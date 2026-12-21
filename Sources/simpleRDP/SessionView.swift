@@ -3,10 +3,10 @@ import SwiftUI
 struct SessionView: View {
     @ObservedObject var vm: SessionViewModel
     @State private var image: CGImage?
+    @State private var resizeFailure: String?
     @State private var lastRevision: UInt64 = 0
     @State private var download = ClipboardDownloadStatus()
     @State private var offer: RemoteFileOffer?
-    @State private var dimensions: RDPResolution?
     private let frames = Timer.publish(every: 1.0 / 30, on: .main, in: .common).autoconnect()
     private let status = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
@@ -19,7 +19,8 @@ struct SessionView: View {
             }
             HStack(spacing: 8) {
                 Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
-                if let dimensions { Text(dimensions.displayName).foregroundStyle(.secondary) }
+                if let image { Text(verbatim: "\(image.width)×\(image.height)").foregroundStyle(.secondary) }
+                if let resizeFailure { Text(resizeFailure).foregroundStyle(.orange) }
                 Spacer()
                 if download.isActive {
                     ProgressView(value: Double(download.bytesDone), total: Double(max(1, download.bytesTotal))).frame(width: 100)
@@ -43,10 +44,10 @@ struct SessionView: View {
                 }
                 Menu {
                     ForEach(RDPResolution.presets) { size in
-                        Button(size.displayName) { vm.session.setResolution(width: size.width, height: size.height) }
+                        Button(size.displayName) { vm.changeResolution(to: size) }
                     }
                 } label: { Label("Display", systemImage: "display") }
-                .help("Change resolution by reconnecting to the desktop")
+                .help("Request a new desktop resolution without disconnecting")
                 Button("Disconnect", action: vm.disconnect)
             }
         }
@@ -57,10 +58,10 @@ struct SessionView: View {
             }
         }
         .onReceive(status) { _ in
+            resizeFailure = vm.session.display.resizeFailure(dimensions: vm.session.framebuffer.dimensions)
             let clipboard = vm.session.clipboard
             offer = clipboard.currentFileOffer()
             download = clipboard.currentDownloadStatus()
-            dimensions = vm.session.currentResolution
         }
     }
 
