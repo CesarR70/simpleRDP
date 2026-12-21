@@ -26,7 +26,7 @@ final class Framebuffer: @unchecked Sendable {
     private var height = 0
     private var revision: UInt64 = 0
 
-    /// Current remote desktop size in points (nil until the first frame).
+    /// Current remote desktop size in pixels (nil until the first frame).
     var dimensions: (width: Int, height: Int)? {
         lock.lock()
         defer { lock.unlock() }
@@ -123,12 +123,23 @@ final class Framebuffer: @unchecked Sendable {
 /// paint callbacks (which cannot capture Swift context) can find their target.
 enum FramebufferRegistry {
     private static let lock = NSLock()
-    private static var map: [Int: Framebuffer] = [:]
+    private static var map: [Int: (frame: Framebuffer, display: DisplayChannel)] = [:]
 
-    static func register(_ fb: Framebuffer, for instance: UnsafeMutablePointer<freerdp>) {
+    static func register(_ fb: Framebuffer, display: DisplayChannel, for instance: UnsafeMutablePointer<freerdp>) {
         lock.lock()
-        map[Int(bitPattern: instance)] = fb
+        map[Int(bitPattern: instance)] = (fb, display)
         lock.unlock()
+        if let pubSub = instance.pointee.context?.pointee.pubSub {
+            _ = PubSub_SubscribeChannelConnected(pubSub, displayConnected)
+            _ = PubSub_SubscribeChannelDisconnected(pubSub, displayDisconnected)
+        }
+    }
+
+    static func display(for context: UnsafeMutableRawPointer?) -> DisplayChannel? {
+        guard let instance = context?.assumingMemoryBound(to: rdpContext.self).pointee.instance else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return map[Int(bitPattern: instance)]?.display
     }
 
     static func unregister(for instance: UnsafeMutablePointer<freerdp>) {
@@ -139,7 +150,7 @@ enum FramebufferRegistry {
 
     static func publishFrame(from instance: UnsafeMutablePointer<freerdp>) {
         lock.lock()
-        let fb = map[Int(bitPattern: instance)]
+        let fb = map[Int(bitPattern: instance)]?.frame
         lock.unlock()
         fb?.publishFrame(from: instance)
     }

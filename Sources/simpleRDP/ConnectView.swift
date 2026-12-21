@@ -43,6 +43,11 @@ final class SessionViewModel: ObservableObject, Identifiable {
     }
     func disconnect() { session.disconnect() }
 
+    func changeResolution(to size: RDPResolution) {
+        resolution = size
+        session.setResolution(size)
+    }
+
     func load(_ favorite: ServerFavorite) {
         host = favorite.displayHostPort
         username = favorite.username ?? ""

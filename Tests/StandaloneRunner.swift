@@ -46,6 +46,9 @@ func XCTUnwrap<T>(_ value: T?) throws -> T {
         let lifecycle = LifecycleTests()
         lifecycle.testViewModelReleasesWithoutStreamCycle()
         try lifecycle.testCancelledConnectionCleansUpAndCanBeRetried()
+        lifecycle.testLiveResizeRequiresCapabilitiesAndSendsOnePrimaryMonitor()
+        try lifecycle.testGrowingDesktopDecodesFullWidthPlanarRow()
+        lifecycle.testDisplayEnforcesServerPixelBudgetBeforeSending()
         lifecycle.testDetachedClipboardDoesNotSend()
         try lifecycle.testRefusedConnectionCleansUp()
         let multi = MultiSessionTests()
@@ -59,6 +62,6 @@ func XCTUnwrap<T>(_ value: T?) throws -> T {
         try multi.testProtocolFileNotificationOnlyFetchesMetadata()
         multi.testBackgroundTextNotificationDoesNotRequestText()
         try multi.testConcurrentSessionWorkersCancelIndependently()
-        print("PASS: 24 regression tests (same test methods as the XCTest target).")
+        print("PASS: 27 regression tests (same test methods as the XCTest target).")
     }
 }

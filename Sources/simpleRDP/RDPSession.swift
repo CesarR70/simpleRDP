@@ -1,4 +1,4 @@
-// RDPSession.swift — one worker owns allocation, connect, reconnect, and teardown.
+// RDPSession.swift — one worker owns allocation, connect, display requests, and teardown.
 // Only the documented abort API crosses threads; its pointer lifetime is locked.
 import Foundation
 import CFreeRDP
@@ -64,6 +64,7 @@ final class RDPSession: @unchecked Sendable {
     let stateStream: AsyncStream<ConnectionState>
     private let stateContinuation: AsyncStream<ConnectionState>.Continuation
     let framebuffer = Framebuffer()
+    let display = DisplayChannel()
     let input = RemoteInput()
     let clipboard = ClipboardChannel()
 
@@ -72,13 +73,6 @@ final class RDPSession: @unchecked Sendable {
     private var stopping = false
     private var abortContext: UnsafeMutablePointer<rdpContext>?
     private var pendingResolution: RDPResolution?
-    private var resolutionValue: RDPResolution?
-
-    var currentResolution: RDPResolution? {
-        control.lock()
-        defer { control.unlock() }
-        return resolutionValue
-    }
 
     var isRunning: Bool {
         control.lock()
@@ -132,9 +126,7 @@ final class RDPSession: @unchecked Sendable {
         active = true
         stopping = false
         pendingResolution = nil
-        resolutionValue = nil
         control.unlock()
-        framebuffer.reset()
         stateContinuation.yield(.connecting(host: address.display))
         let worker = Thread { [self] in
             var finalState: ConnectionState = .disconnected(reason: nil)
@@ -148,7 +140,6 @@ final class RDPSession: @unchecked Sendable {
             }
             control.lock()
             active = false
-            resolutionValue = nil
             control.unlock()
             // Only publish completion after all C resources have been destroyed.
             stateContinuation.yield(finalState)
@@ -167,12 +158,12 @@ final class RDPSession: @unchecked Sendable {
         }
     }
 
-    func setResolution(width: UInt32, height: UInt32) {
-        guard (200...8192).contains(width), (200...8192).contains(height) else { return }
+    func setResolution(_ size: RDPResolution) {
+        guard (200...8192).contains(size.width), (200...8192).contains(size.height) else { return }
         control.lock()
         defer { control.unlock() }
         guard active, !stopping else { return }
-        pendingResolution = RDPResolution(width: width, height: height)
+        pendingResolution = size
     }
 
     private func takeResolution() -> RDPResolution? {
@@ -183,18 +174,11 @@ final class RDPSession: @unchecked Sendable {
         return result
     }
 
-    private func updateResolution(_ settings: UnsafePointer<rdpSettings>) {
-        let size = RDPResolution(width: freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
-                                 height: freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight))
-        control.lock()
-        resolutionValue = size
-        control.unlock()
-    }
-
     private func runConnection(host: String, port: Int, username: String?, password: String?,
                                endpointKind: EndpointKind, trustAllCertificates: Bool,
                                sharePath: String?, resolution: RDPResolution) throws {
         guard !shouldStop else { return }
+        framebuffer.reset()
         guard let raw = freerdp_new() else { throw ValidationError("Unable to allocate an RDP session.") }
         var hasContext = false
         defer {
@@ -203,6 +187,7 @@ final class RDPSession: @unchecked Sendable {
             input.releaseAllKeys()
             input.detach()
             clipboard.detach()
+            display.detach()
             control.lock()
             abortContext = nil
             control.unlock()
@@ -225,7 +210,7 @@ final class RDPSession: @unchecked Sendable {
         let cancelled = stopping
         control.unlock()
         guard !cancelled else { return }
-        FramebufferRegistry.register(framebuffer, for: raw)
+        FramebufferRegistry.register(framebuffer, display: display, for: raw)
         installClipboardChannelHooks(on: raw, channel: clipboard)
         _ = freerdp_settings_set_string(settings, FreeRDP_ServerHostname, host)
         _ = freerdp_settings_set_uint32(settings, FreeRDP_ServerPort, UInt32(port))
@@ -265,6 +250,11 @@ final class RDPSession: @unchecked Sendable {
         // Enable the clipboard static channel; FreeRDP will advertise text
         // (and, on capable servers, file) clipboard formats.
         _ = freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, true)
+
+        // Load the disp dynamic channel and accept server-driven desktop resizes.
+        _ = freerdp_settings_set_bool(settings, FreeRDP_SupportDisplayControl, true)
+        _ = freerdp_settings_set_bool(settings, FreeRDP_DynamicResolutionUpdate, true)
+        _ = freerdp_settings_set_bool(settings, FreeRDP_DesktopResize, true)
 
         // Starting desktop size. Mid-session changes are handled by the
         // DesktopResize callback (gdi_resize), so this is just the negotiated
@@ -345,28 +335,37 @@ final class RDPSession: @unchecked Sendable {
         guard freerdp_connect(raw) else { throw connectionError(ctx) }
         guard !shouldStop else { return }
         input.attach(to: raw)
-        updateResolution(settings)
         stateContinuation.yield(.connected)
         var handles = [UnsafeMutableRawPointer?](repeating: nil, count: 64)
+        // Keep this on the worker: the server can close the display channel before
+        // the event loop reports a disconnect, clearing the channel's pending state.
+        var recentResize: (from: RDPResolution, to: RDPResolution, limit: UInt64, sent: TimeInterval)?
         while !shouldStop && !freerdp_shall_disconnect_context(ctx) {
             if let size = takeResolution() {
-                input.releaseAllKeys()
-                input.detach()
-                clipboard.detach()
-                freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, size.width)
-                freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, size.height)
-                guard freerdp_reconnect(raw) else { throw connectionError(ctx) }
-                guard !shouldStop else { break }
-                input.attach(to: raw)
-                updateResolution(settings)
-                continue
+                let from = RDPResolution(width: UInt32(clamping: simplerdp_gdi_width(raw)),
+                                         height: UInt32(clamping: simplerdp_gdi_height(raw)))
+                if from != size, let limit = display.request(size) {
+                    recentResize = (from, size, limit, ProcessInfo.processInfo.systemUptime)
+                }
             }
             let count = freerdp_get_event_handles(ctx, &handles, 64)
             if count == 0 { break }
             if WaitForMultipleObjects(count, &handles, false, 100) == 0xFFFF_FFFF { break }
             if !freerdp_check_event_handles(ctx) { break }
         }
-        if !shouldStop, freerdp_get_last_error(ctx) != 0 { throw connectionError(ctx) }
+        guard !shouldStop else { return }
+        if let resize = recentResize, ProcessInfo.processInfo.systemUptime - resize.sent < 8 {
+            let error = connectionError(ctx)
+            let code = freerdp_get_last_error(ctx)
+            let info = freerdp_error_info(raw)
+            let detail = code == 0 ? "FreeRDP reported no error." : error.message
+            let surface = "\(simplerdp_gdi_width(raw))×\(simplerdp_gdi_height(raw))"
+            let reason = "Connection ended after requesting \(resize.from.displayName) → \(resize.to.displayName). "
+                + "Last display: \(surface). Server limit: \(resize.limit) pixels. "
+                + "\(detail) (FreeRDP 0x\(String(code, radix: 16)), RDP 0x\(String(info, radix: 16)))"
+            throw RDPError(message: reason, freerdpCode: code)
+        }
+        if freerdp_get_last_error(ctx) != 0 { throw connectionError(ctx) }
     }
 
     private func connectionError(_ context: UnsafeMutablePointer<rdpContext>) -> RDPError {
