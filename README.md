@@ -14,9 +14,10 @@ clipboard/Finder integration — while libfreerdp does the protocol heavy liftin
 A pre-compiled, portable release for **Apple Silicon Macs** is available for download here:
 [simpleRDP Releases](https://github.com/CesarR70/simpleRDP/releases)
 
-## Version 1.3
+## Version 1.3.6
 
-See [release notes](RELEASE-NOTES-1.3.md) for session tabs and destination-first file downloads.
+See the [release notes](RELEASE-NOTES-1.3.md) for live desktop resizing, fixes for
+disconnects and quitting, and earlier 1.3 features including tabs and file downloads.
 
 ## What it does
 
